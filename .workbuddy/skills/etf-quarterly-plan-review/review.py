@@ -96,16 +96,101 @@ def fetch_kline(code, limit=500):
 
 
 def fetch_premium(code):
-    """通过 etf detail 取 收盘价/净值/申购状态 → 溢价率。QDII 溢价是硬门，必须查。"""
+    """通过 etf detail 取 收盘价/净值/申购状态 → 静态溢价率。
+
+    ⚠ closePrice 是当日、nav/disc 是「最近一期已公布净值」当日（滞后 1~3 个交易日）。
+    两者不同日 → 静态溢价 = closePrice / nav - 1 是**方向性有偏**的读数：
+    下跌中低估、上涨中高估。v1.4 起不再直接用它做判定，改用 refine_premiums()。
+    """
     d = _run([find_node(), f"{WD}/scripts/index.js", "etf", "detail", code, "--raw"])
     try:
         s = d["sections"][0][0]
         px, nav = s.get("closePrice"), s.get("nav")
         prem = (px / nav - 1) * 100 if px and nav else None
-        return dict(px=px, nav=nav, prem=prem,
+        return dict(px=px, nav=nav, prem=prem, prem_static=prem, method="static",
+                    disc=s.get("disc"),
                     purchase=s.get("purchaseStatus"), etf_type=s.get("etfType"), date=s.get("date"))
     except (KeyError, IndexError, TypeError):
         return None
+
+
+def _median(xs):
+    ys = sorted(x for x in xs if x is not None)
+    if not ys:
+        return None
+    m = len(ys) // 2
+    return ys[m] if len(ys) % 2 else (ys[m - 1] + ys[m]) / 2.0
+
+
+def refine_premiums(prem, rules):
+    """v1.4 口径（2026-12-08）：**始终**用估算净值重算溢价，门槛数值不变。
+
+    两类分母问题分开处理：
+      · QDII：用底层指数把 nav 推到当日 —— est_nav = nav × idx(t) / idx(t-lag)。
+        lag 取 rules.nav_lag_bars（默认 2，依据 2026-11-23 实测：nav 停在 11/19）。
+      · 境内商品（黄金）：净值披露滞后但**没有可用的现货指数序列**（kline spAU9999 返回空），
+        改用同底层 4 只 ETF 的静态溢价**中位数**作共同滞后因子扣掉（可申购基金不可能长期
+        维持 3%+ 溢价，组内中位即滞后项，不是溢价项）。
+      · 其余（境内股票 ETF）：净值 T 日发布，静态值即真实值，不改。
+
+    方向是双向的：下跌中估算值比静态值**更高**（更严），上涨中更低（可能放宽）。
+    """
+    if not rules.get("premium_estimator", True):
+        return prem
+    lags = rules.get("nav_lag_bars") or [1, 2, 3]
+    if isinstance(lags, int):
+        lags = [lags]
+    lags = sorted(int(x) for x in lags)
+    sprox = rules.get("state_proxy") or {}
+    icache = {}
+
+    def iser(name):
+        if name not in icache:
+            icache[name] = fetch_kline(name, 60)
+        return icache[name]
+
+    for c, pm in prem.items():
+        if not pm or pm.get("prem") is None:
+            continue
+        k = sprox.get(c)
+        if not k:
+            continue
+        ser = iser(k)
+        cand = []
+        for lag in lags:
+            if len(ser) <= lag + 1:
+                continue
+            try:
+                p_t, p_l = float(ser[-1]["last"]), float(ser[-1 - lag]["last"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if p_l <= 0:
+                continue
+            est = pm["nav"] * p_t / p_l
+            cand.append((pm["px"] / est - 1, lag, est, ser[-1 - lag]["date"]))
+        if not cand:
+            continue
+        cand.sort(key=lambda x: x[0])
+        lo, hi = cand[0], cand[-1]
+        pm["prem_lo"], pm["prem_hi"] = lo[0] * 100, hi[0] * 100
+        pm["prem"] = lo[0] * 100          # 判定取区间下限：不因估算误差夸大否决
+        pm["est_nav"] = lo[2]
+        pm["nav_date"] = lo[3]
+        pm["method"] = f"idx:{k}/lag{lags[0]}-{lags[-1]}"
+
+    for grp in (rules.get("commodity_peers") or {}).values():
+        vals = [(c, prem[c]) for c in grp if (prem.get(c) or {}).get("prem") is not None]
+        if len(vals) < 3:
+            continue
+        med = _median([v["prem_static"] for _, v in vals])
+        if med is None:
+            continue
+        for c, v in vals:
+            if v.get("method") == "static":
+                v["peer_median"] = med
+                v["method"] = "peer-median"
+                v["prem"] = v["prem_static"] - med
+    return prem
 
 
 def trend_state(code, klines, intraday):
@@ -306,7 +391,10 @@ def main():
     prices = {c: float(q_all[c]["price"]) for c in codes}
     names = {c: q_all[c].get("name", c) for c in codes}
     prem_codes = codes + [c for c in rules.get("fallback_nasdaq", []) if c not in codes]
+    for _grp in (rules.get("commodity_peers") or {}).values():
+        prem_codes += [c for c in _grp if c not in prem_codes]
     prem = {c: fetch_premium(c) for c in prem_codes}
+    prem = refine_premiums(prem, rules)
     # 估值价格统一用 etf detail 的官方收盘价（与净值同日），取不到才退回实时报价
     for c in codes:
         px = (prem.get(c) or {}).get("px")
@@ -638,6 +726,12 @@ def main():
             print(f"  注：Div 已饱和（ΔRC50 ≤ {spec['score']['diversification']['full_at_pp']}），"
                   f"现金比例高时任何买入都能稀释 RC50，此时 Div 退化为门而非区分项。")
 
+    if rules.get("premium_estimator", True):
+        _lg = rules.get("nav_lag_bars") or [1, 2, 3]
+        _lg = [_lg] if isinstance(_lg, int) else list(_lg)
+        print("  口径：溢价＝估算净值（QDII 按底层指数 lag%s 区间缩放、判定取下限；"
+              "境内商品按同底层组内中位校正），静态值仅作对照，见 V1-SPEC §8。"
+              % "-".join(str(x) for x in _lg))
     lim = rules.get("max_premium_pct", 1.5)
     over = [r for r in rows if (r.get("prem") or {}).get("prem") is not None
             and r["prem"]["prem"] > lim]
@@ -648,7 +742,14 @@ def main():
         for r in over:
             pm = r["prem"]
             tag = "｜不可申购·套利进不来，溢价难收敛" if pm.get("purchase") == "不可申购" else ""
-            print(f"  {r['name']}：{pm['prem']:+.2f}%（净值 {pm['nav']} / 收盘 {pm['px']}）{tag}")
+            _st = pm.get("prem_static")
+            if pm.get("method", "static") != "static" and _st is not None:
+                lo, hi = pm.get("prem_lo", pm["prem"]), pm.get("prem_hi", pm["prem"])
+                extra = (f"｜静态 {_st:+.2f}% → 估算 {lo:+.2f}~{hi:+.2f}%"
+                         f"（{pm.get('method')}，判定取下限）")
+            else:
+                extra = ""
+            print(f"  {r['name']}：{pm['prem']:+.2f}%{extra}（收盘 {pm['px']}）{tag}")
     if disc:
         print(f"【折价】< -{lim}%，买入相对划算（不构成门槛）：")
         for r in disc:
@@ -751,6 +852,10 @@ def main():
                       for r in rows],
                 score_max=max_score, selection=sel_note,
                 premium={c: (prem[c]["prem"] if prem.get(c) else None) for c in codes},
+                premium_static={c: ((prem[c] or {}).get("prem_static")) for c in codes},
+                premium_range={c: [((prem[c] or {}).get("prem_lo")), ((prem[c] or {}).get("prem_hi"))]
+                               for c in codes},
+                premium_method={c: ((prem[c] or {}).get("method")) for c in codes},
                 action=action, triggers=[t[0] for t in trig], executed=done,
                 changes=changes,
                 resume={r_["id"]: r_["met"] for r_ in resume_rows},

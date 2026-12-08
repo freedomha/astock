@@ -5,7 +5,7 @@
 数据来源只有一个：`review.py --json` 的快照。报告与 skill 同源，避免两套口径。
 证据数字来自两份研究报告的 JSON（T-State Validation / Gate Redesign）。
 
-输出：reports/etf/allocation/<快照日期>-季定投计划-v14.2.html
+输出：reports/etf/allocation/<快照日期>-季定投计划-v14.3.html
 
 两种入口：
   generate.py                       # 现场跑一次 review.py --json 再生成
@@ -24,7 +24,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SKILL = os.path.join(ROOT, ".workbuddy/skills/etf-quarterly-plan-review")
-OUT_TMPL = os.path.join(ROOT, "reports/etf/allocation/%s-季定投计划-v14.2.html")
+OUT_TMPL = os.path.join(ROOT, "reports/etf/allocation/%s-季定投计划-v14.3.html")
 OUT = None  # 由 main() 按快照日期赋值，避免覆盖历史决策存档
 ECHARTS = os.path.join(ROOT, "research/assets/echarts.min.js")
 
@@ -95,6 +95,18 @@ def main(argv=None):
     rows = S["rows"]
     codes = [r["code"] for r in rows]
     sc = S["scores"]
+
+    def pr_line(code):
+        """静态 → 估算溢价，供 §十 口径说明引用（数字来自同一次快照）。"""
+        st = (S.get("premium_static") or {}).get(code)
+        rg = (S.get("premium_range") or {}).get(code) or [None, None]
+        cur = (S.get("premium") or {}).get(code)
+        if st is None or cur is None:
+            return "—"
+        z = lambda v: 0.0 if abs(v) < 0.005 else v
+        if rg[0] is not None and rg[1] is not None and abs(rg[1] - rg[0]) > 1e-9:
+            return "静态 %+.2f%% → 估算 %+.2f~%+.2f%%" % (z(st), z(rg[0]), z(rg[1]))
+        return "静态 %+.2f%% → 估算 %+.2f%%" % (z(st), z(cur))
     thr = spec["threshold"]
     floor, band = thr["absolute_floor"], thr["relative_band"]
 
@@ -376,7 +388,7 @@ def main(argv=None):
     HTML = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>季度定投计划 v14.2 · 硬门 + 连续评分</title>
+<title>季度定投计划 v14.3 · 硬门 + 连续评分</title>
 <script>__ECHARTS__</script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -424,7 +436,7 @@ def main(argv=None):
   .flow .t{background:#eafaf1;border-color:#cdeada}
 </style></head><body><div class="wrap">
 
-<h1>季度定投计划 <span class="tag">v14.2</span> <span style="color:#95a5a6;font-weight:400">/</span> 硬门 + 连续评分</h1>
+<h1>季度定投计划 <span class="tag">v14.3</span> <span style="color:#95a5a6;font-weight:400">/</span> 硬门 + 连续评分</h1>
 <div class="sub">每季新增 3,000 元 · 快照 __DATE__ __TIME__ · K 线 __BAR__ __BARNOTE__ · 规格 v__SPECV__（预注册，变更分级见 §十一） · 距季末 __DTOQ__ 个交易日 · 全部数字由 review.py 同源产出 · 非投资建议</div>
 
 <div class="card hero">
@@ -498,7 +510,9 @@ def main(argv=None):
       持仓 __HOLDSUM__ ＋ 现金 __CASHNEWAMT__ ≈ <b>__CAPTOT__</b>（注入后总资产）<br>
       持仓 __HOLDSUM__ ＋ 缺口 __GAPSUM__ ≈ <b>__TGTVAL__</b> ＝ __TGTSUM__% × __CAPTOT__
     </div>
-    缺口之和（__GAPSUM__）不等于可用现金（__CASHNEWAMT__），因为现金本身就是配置的一部分。</div>
+    缺口之和（__GAPSUM__）不等于可用现金（__CASHNEWAMT__），因为现金本身就是配置的一部分。<br>
+    <b>注意 __GAPSUM__ 里含上证50 的负缺口（__LOCKGAP__，超配、不可投）</b>，可执行的正缺口合计是 <b>__GAPPOS__</b>，
+    不要把它读成「这季需要投入 __GAPSUM__ 元」。</div>
 </div>
 
 <div class="card">
@@ -579,7 +593,7 @@ def main(argv=None):
   <table>
     <thead><tr><th>#</th><th>规则</th><th>证据等级</th></tr></thead>
     <tbody>
-      <tr><td>0</td><td class="l"><b>溢价门</b>：静态溢价 &gt; __PREMCAP__% 一律不买；同指数取组内（可申购优先）最低溢价者；折价不构成门槛</td><td>B 风控政策</td></tr>
+      <tr><td>0</td><td class="l"><b>溢价门</b>：<b>估算净值口径</b>的溢价（v1.4）&gt; __PREMCAP__% 一律不买；同指数取组内（可申购优先）最低溢价者；折价不构成门槛</td><td>B 风控政策</td></tr>
       <tr><td>1</td><td class="l"><b>金额</b>：每季 3,000，单笔 ≤3,000，缺口按投入后总资产重算，不跨季结转</td><td>B</td></tr>
       <tr><td>2</td><td class="l"><b>最小额</b>：单笔 &lt;2,000 跳过（5 元佣金 = 0.25%）</td><td>B</td></tr>
       <tr><td>3</td><td class="l"><b>Eligibility Floor</b> = __FLOOR__（绝对资格线）＋ <b>Candidate Band</b> = max − __BAND__（相对候选带）。
@@ -605,7 +619,7 @@ def main(argv=None):
 <div class="card">
   <h2>九、与 v13 的差异</h2>
   <div class="tw"><table>
-    <thead><tr><th>项目</th><th>v13（状态门）</th><th>v14.2（V1）</th></tr></thead>
+    <thead><tr><th>项目</th><th>v13（状态门）</th><th>v14.3（V1）</th></tr></thead>
     <tbody>
       <tr><td>买不买由什么决定</td><td class="l">T 码 ∈ {T3b,T4}（分散腿放宽到 T1+）</td><td class="l">Eligibility Floor __FLOOR__ ＋ Candidate Band max − __BAND__</td></tr>
       <tr><td>T 码的角色</td><td class="l">硬门（有否决权）</td><td class="l">描述性特征（只展示）</td></tr>
@@ -674,7 +688,7 @@ def main(argv=None):
       却同时推高本来就 __STYLE2__% 的风格组风险——<b>分散分项在奖励一个加剧集中度的动作</b>。
       不立即改的原因：改 Div 会改变合格集，属模型变更（V1-SPEC 第 6 节）。
       候选修法：① Div 输入改为 max(−ΔRC50, −Δ风格组)；② 风格组成员 Div 封顶（如 ≤5 分）。二者都需要样本外验证。</li>
-    <li><b>Div 在当前现金比例下饱和。</b>任意非上证50 的 ΔRC50 都在 −1.7~−2.3pp，远超规格 −0.15，所以 Div 恒为 20，
+    <li><b>Div 在当前现金比例下饱和。</b>任意非上证50 的 ΔRC50 都在 −__DLO__~−__DHI__pp（本季按标的实测），远超规格 −0.15，所以 Div 恒为 20，
       排序不受影响但 <b>Floor __FLOOR__ 实际等价于核心分 ≥40</b>。第七节的 300 日校准样本同样是「Div 饱和」状态，口径一致；
       但现金降到 10% 以下后 Div 会重新有区分度，Floor 的等效核心分会随之上移，届时必须重新校准。</li>
     <li><b>回撤口径不干净。</b>总资产口径会被注资抬高、低估回撤；持仓口径会被买入抬高。当前取两者较深者，仍非严格的资金流中性口径。
@@ -683,28 +697,41 @@ def main(argv=None):
       初始 48,472 元、5 次季度决策、累计投入 63,472 元、2025-09~2026-10、250 日协方差窗口、<b>未计溢价门</b>；
       与今天组合的 RC50 __RC__% 不是同一时点、也不是同一资金规模，不能直接比较。</li>
     <li><b>政策层样本极短。</b>5 个季度决策、期末收益差 647 元——不可判定。只有 RC50 的方向差异有结构性含义。</li>
-    <li><b>溢价门只能部分回测，且是「静态溢价」。</b>可用 <code>etf detail --date</code> 取历史 NAV 做月度采样（26 个月，见 <code>research/premium/</code>），
-      但<b>没有逐日序列、也补不出「当日是否可申购」</b>；分母是最近一期已公布 NAV，QDII 净值滞后 1~3 个交易日，不是同日 IOPV；
-      美股隔夜波动会让它偏离真实溢价 ±1~2%。在 __PREMCAP__% 的 <b>±2pp 误差带</b>内（__PREMNEAR__）不能直接采信：
-      <b>复核方法写死：</b>优先取当日 IOPV；取不到则按
-      <code>估算净值 = NAV(t₀) × 指数最新 / 指数(t₀) × 汇率最新 / 汇率(t₀)</code>
-      重算（t₀ = 最近一期已公布净值的日期；美股未开盘时用 NQ / ES 期货代替「指数最新」），再算
-      <code>溢价 = 场内价 ÷ 估算净值 − 1</code>。
-      <b>注意不能用场内价去推净值</b>——那样算出来的溢价恒等于 0，复核会必然通过。
-      <b>拿不到 NAV(t₀) 或指数/汇率任一项，一律按否决处理</b>，与 v14.1「只会更严、不会更松」一致。</li>
+    <li><b>溢价的分母口径（v1.4 起改为「始终估算」，不再分误差带）。</b>可用 <code>etf detail --date</code> 取历史 NAV 做月度采样（26 个月，见 <code>research/premium/</code>），
+      但<b>没有逐日序列、也补不出「当日是否可申购」</b>。<code>closePrice</code> 是当日价，<code>nav</code> 却是「最近一期已公布净值」，
+      两者<b>不同日</b>，所以 <code>closePrice/nav − 1</code> 是方向性有偏的读数：下跌中低估、上涨中高估。
+      <b>两类标的的偏误来源不同，不能套用同一套误差带：</b><br>
+      ① <b>QDII</b>：净值滞后 1~3 个交易日（美股时差），静态值偏离真实溢价 ±1~2pp——这是 v14.2 写的那条。本期 __PR_SPX__（标普）；__PR_NDX__（纳指）。<br>
+      ② <b>境内商品（黄金）不属于这一类</b>：它是境内 T+0 估值的商品 ETF，正常折溢价只有 ±0.3%，没有「美股隔夜」这回事。
+      静态值若出现 +3% 以上，<b>先怀疑取数（净值日期/字段），不要当成溢价机会</b>：2026-12-08 实测 518880
+      __PGOLD_STATIC__，而四只黄金 ETF（518880 / 159934 / 518800 / 159937）静态值几乎相同（彼此差 &lt;0.3pp）——
+      四只不可能同时贵同样的幅度，说明是净值滞后而非溢价。本期修正后 __PR_GOLD__。<br>
+      <b>方法（v1.4）：</b>始终用估算净值，不再只对误差带内的否决复核。QDII 按
+      <code>估算净值 = NAV(t₀) × 指数最新 / 指数(t₀)</code> 重算——滞后天数无法精确判定（用 <code>disc</code> 反推，
+      三只落点互相矛盾），故算 lag1~3 的<b>区间并取区间下限</b>做判定，避免用无法核实的点值夸大否决；
+      境内商品用同底层 4 只的静态溢价<b>中位数</b>作滞后因子扣掉。门槛 5.0% 不变。
+      <b>注意不能用场内价去推净值</b>——那样算出来的溢价恒等于 0，复核会必然通过。<br>
+      <b>已知不对称（v14.2 及以前）</b>：旧规则只要求复核「误差带内的<b>否决</b>」，对<b>放行</b>不复核——
+      同一个带内读数，作为否决会被复核、作为放行不会，这是条文自身的不对称，与当天恰好有几只无关。
+      v1.4 用「始终估算」消除这个不对称。<b>但它不是纯澄清</b>：误差是双向的，下跌市估算值更高（更严），
+      上涨市更低（可能放宽），按 §6b 属口径变更，已在 V1-SPEC §8 登记，不作为澄清处理。</li>
     <li><b>QDII 用场内价算协方差</b>（已用指数代理做 lag1 修正），仍含跟踪误差与汇率缺口。</li>
     <li><b>投出率不可预期。</b>第七节的「5 季 4 次」是分数关的上限，未扣硬门。__TODAYWHY__</li>
     <li><b>失效条件 ①（Floor 过严）</b>：连续 4 个季度「有候选但分数都不足 Eligibility Floor」→ 按 V1-SPEC 第 6 节走变更，不当场下调。</li>
     <li><b>失效条件 ②（硬门长期否决）</b>：连续 4 个季度「硬门把候选压到 ≤1 只」且现金占比持续上升（>45%），
       说明问题不在评分而在菜单/门槛结构——此时应复核 60% 风格组上限与 QDII 溢价容忍度，<b>而不是继续调评分</b>。
       本季现金 __CASHPCT__%，注入后 __CASHNEW__%，距离该阈值尚有余量但方向不利。
-      <b>注：两个失效条件在不买路径上会同时触发</b>——持续不买时现金占比依次 __CASHPATH__，
-      第 4 个季度正好越过 45%，与「连续 4 季候选 ≤1 只」同期发生。这是设计上的冗余，不是两个独立警报；
-      实际读法是「4 个季度不买就重检门槛」，不是「先看哪个先响」。</li>
-    <li><b>IC 序列的远端负自相关没有解释。</b>§九 里 ρ₇ = −0.38、ρ₈ = −0.41，n = 56 时 ρ 的标准误约 0.13，
-      这两个值约在 <b>3σ</b>；而且到第 7、8 期时收益窗口已经不重叠，<b>不能用重叠来解释</b>。
-      最可能的来源是 2025Q3 那段「先涨后回落」的行情留下的痕迹——<b>这又是一条「结论依赖 2025Q3」的证据</b>，
-      与 §九 的判断方向一致。解读 NW(8) 略高于 NW(3) 时要知道这一点：那 0.03 的差别本身也不干净。</li>
+      <b>注：两个失效条件只在特定路径上重合。</b>① 要求「有候选但都不足 60 分」；② 要求「硬门把候选压到 ≤1 只」且现金 &gt;45%。
+      零候选（硬门全否）只触发 ②；多只过硬门但都不足 60 只触发 ①；两者重合需要「硬门压到 ≤1 只、剩下的那只又不足 60 分」。
+      <b>今天恰好是后者</b>：硬门只放行黄金一只、30.0 分。按不买路径外推（现金占比依次 __CASHPATH__），
+      第 4 个季度越过 45% 时确实与「连续 4 季候选 ≤1 只」同期发生——但这是<b>这条路径</b>的性质，不是两个条件的逻辑蕴含。
+      读法仍是「4 个季度不买就重检门槛」，只是别把它说成两个独立警报。</li>
+    <li><b>IC 序列的远端负自相关没有解释，而且显著性被高估过。</b>§九 里 ρ₇ = −0.38、ρ₈ = −0.41。
+      按白噪声算，n = 56 时标准误约 0.13，看起来像 3σ；但这条序列 ρ₁ = 0.68，自相关很强，必须用 Bartlett 放大：
+      <code>SE = √(1 + 2Σρₖ²) / √n</code>，取 k = 1~6 得 √2.41 ≈ 1.56，<b>SE ≈ 0.21</b>。于是
+      ρ₇ ≈ <b>−1.8σ</b>、ρ₈ ≈ <b>−2.0σ</b>——<b>处在边缘，不构成显著证据</b>。
+      「远端负自相关来自 2025Q3」只是一个<b>假说</b>，不能算独立证据；支撑「结论依赖 2025Q3」的仍是 §九 的分段 IC 对比。
+      实务含义：NW(8) 比 NW(3) 高 0.03 这件事更没信息量，不要拿它当论据。</li>
   </ul>
   <div class="note blue" style="margin-bottom:0"><b>一句话定性（三部分分开看，不要一句话抹平）：</b>
     <b>收益排序能力</b>——未被验证，也未被证伪；<b>风险压缩效果</b>——有样本内证据（Risk 把 top 20% 标准差 10.53 → 8.20、
@@ -718,6 +745,13 @@ def main(argv=None):
   <table>
     <thead><tr><th>版本</th><th>日期</th><th>变更</th></tr></thead>
     <tbody>
+      <tr><td>v14.3</td><td class="nw">2026-12-08</td><td class="l"><b>溢价口径变更（可能放宽，已登记）</b>：溢价不再用 <code>closePrice/nav</code> 的静态值，
+        改为<b>始终用估算净值</b>重算——QDII 按底层指数 lag1~3 区间缩放、判定取下限；境内商品按同底层 4 只静态溢价中位扣掉滞后。门槛 5.0% 数值不变。<br>
+        理由：分子（当日价格）与分母（最近一期净值）不同日，静态值方向性有偏；且旧规则只复核「误差带内的否决」、对放行不复核，本身不对称。
+        <b>治理</b>：误差是双向的，可能让以前被挡的标的通过（放宽），按 §6b 记为口径变更、走 §8 登记，<b>不按澄清处理</b>。<br>
+        <b>同批勘误</b>：① 黄金不属 QDII 误差带，单列并给出横截面判据；②「RC50 拉低 1.7~2.3pp」改为按标的实测 −__DLO__~−__DHI__pp；
+        ③ ρ₇/ρ₈ 显著性按 Bartlett 重算为 −1.8σ/−2.0σ（原「3σ」高估），2025Q3 归因降为假说；
+        ④「两个失效条件会同时触发」改为「在本条路径上重合」；⑤ 收敛损失参照区间 0.5~2.5 → 0.3~2.5pp；⑥ 缺口合计补注正缺口 __GAPPOS__。</td></tr>
       <tr><td>v14.2</td><td class="nw">2026-10-22</td><td class="l"><b>溢价门定标</b>（放宽，一次性）：1.5% → 5.0%；同指数改为「组内（可申购优先）最低溢价」。
         依据：26 个月实测（<code>research/premium/</code>）显示 ≤1.5% 的月份占 27%，但 2025-10 后连续 12 个月无一月低于 2.2%；
         场外联接基金全部暂停申购或限额个位数（广发 9-21 起暂停、华安 10-21 起暂停、易方达限 10 元），套利通道断开，换通道不可行。
@@ -733,7 +767,7 @@ def main(argv=None):
         <div style="margin:6px 0 0 12px">
           A. 已成交笔数累计的实际溢价损失 &gt; <b>组合的 0.5%</b>；或<br>
           B. 成交后 20 日的平均溢价收敛损失 &gt; <b>2.0pp</b>，且<b>需 N ≥ 3 笔</b>才判定（少于此数只记录、不触发）。
-          <span class="muted">参照：买在 5% 门槛、溢价回到历史中位 2.5~4.7%，收敛损失通常就是 0.5~2.5pp，所以 2.0pp 是<b>有意设得偏紧</b>的早期警报；
+          <span class="muted">参照：买在 5% 门槛、溢价回到历史中位 2.5~4.7%，收敛损失就是 5.0−4.7=<b>0.3pp</b> 到 5.0−2.5=<b>2.5pp</b>（即 <b>0.3~2.5pp</b>），所以 2.0pp 是<b>有意设得偏紧</b>的早期警报；
           更精确的写法（按买入溢价校准）是「收敛损失 &gt; 买入溢价 − 历史中位 + 1pp」——注意它<b>比 2.0pp 更宽松</b>，不是更严：
           买在 5.0%、中位取 3.6% 时触发线是 2.4pp。好处是随买点自动调整，留待 2027Q3 按实际成交重算。</span>
         </div></td></tr>
@@ -805,9 +839,12 @@ echarts.init(document.getElementById('c3')).setOption(ax({
 
     div_sat = all((sc[c] or {}).get("div", 0) >= spec["score"]["diversification"]["points"]
                   for c in codes if c != "sh510050")
-    divnote = ("非上证50 的四只 Div 全部取满 20 分：现金占比 %s%% 时，任何非上证50 的买入都能把 RC50 拉低 1.7~2.3pp，"
+    _drcs = [abs(r["drc50"]) for r in rows if r["code"] != "sh510050" and r.get("drc50") is not None]
+    _dlo, _dhi = (min(_drcs), max(_drcs)) if _drcs else (0.0, 0.0)
+    divnote = ("非上证50 的四只 Div 全部取满 20 分：现金占比 %s%% 时，任何非上证50 的买入都能把 RC50 拉低 "
+               "%.1f~%.1fpp（本季按标的实测），"
                "远超规格阈值 −0.15。这意味着 <b>Div 在本季不区分标的</b>（只是一个常数），"
-               "阈值 %d 因此实际等价于核心分 ≥40。" % (n(S["cash_pct"], 1), floor)) if div_sat else \
+               "阈值 %d 因此实际等价于核心分 ≥40。" % (n(S["cash_pct"], 1), _dlo, _dhi, floor)) if div_sat else \
               "Div 有区分度：ΔRC50 在候选之间存在差异，排序部分依赖分散效果。"
 
     acts = []
@@ -907,6 +944,11 @@ echarts.init(document.getElementById('c3')).setOption(ax({
         "__TGTSUM__": ("%g" % sum(h["target_pct"] for h in PS.get("holdings") or [])),
         "__CASH_TGT__": ("%g" % (100 - sum(h["target_pct"] for h in PS.get("holdings") or []))),
         "__GAPSUM__": "{:,.0f}".format(sum(r["gap"] for r in rows)),
+        "__GAPPOS__": "{:,.0f}".format(sum(r["gap"] for r in rows if r["gap"] > 0)),
+        "__DLO__": "%.1f" % _dlo, "__DHI__": "%.1f" % _dhi,
+        "__PGOLD_STATIC__": ("静态 %+.2f%%" % ((S.get("premium_static") or {}).get("sh518880") or 0)),
+        "__PR_SPX__": pr_line("sh513500"), "__PR_NDX__": pr_line("sz159941"),
+        "__PR_GOLD__": pr_line("sh518880"),
         "__TGTVAL__": "{:,.0f}".format((S["total"] + 3000) * sum(h["target_pct"] for h in PS.get("holdings") or []) / 100),
         "__HOLDSUM__": "{:,.0f}".format(S["total"] - S["cash"]),
         "__CAPTOT__": "{:,.0f}".format(S["total"] + 3000),
