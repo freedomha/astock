@@ -104,7 +104,9 @@ def main(argv=None):
         if st is None or cur is None:
             return "—"
         z = lambda v: 0.0 if abs(v) < 0.005 else v
-        if rg[0] is not None and rg[1] is not None and abs(rg[1] - rg[0]) > 1e-9:
+        if rg[0] is not None and rg[1] is not None and abs(rg[1] - rg[0]) < 1e-9:
+            return "静态 %+.2f%%（未缩放）" % z(st)
+        if rg[0] is not None and rg[1] is not None:
             return "静态 %+.2f%% → 估算 %+.2f~%+.2f%%" % (z(st), z(rg[0]), z(rg[1]))
         return "静态 %+.2f%% → 估算 %+.2f%%" % (z(st), z(cur))
 
@@ -126,6 +128,8 @@ def main(argv=None):
             return "—"
         hi = rg[1] if rg[1] is not None else rg[0]
         lo, hi = sorted([rg[0] - st, hi - st])
+        if abs(hi - lo) < 0.05:
+            return "约 %.1fpp" % lo
         return "%.1f~%.1fpp" % (lo, hi)
     thr = spec["threshold"]
     floor, band = thr["absolute_floor"], thr["relative_band"]
@@ -180,7 +184,10 @@ def main(argv=None):
             elif pm is None:
                 prem = "数据缺失"
             else:
-                prem = "%s%%%s" % (n(pm, 2, True), " !" if over else "")
+                pm_static = str((S.get("premium_method") or {}).get(r["code"]) or "").startswith("static")
+                prem = "%s%%%s%s" % (n(pm, 2, True), " !" if over else "",
+                                     "<br><span class='muted' style='font-size:11px'>静态（未缩放）</span>"
+                                     if pm_static else "")
             gate = "—" if not r["blocked"] else "、".join(r["blocked"])
             g = r.get("group") or []
             grp = ""
@@ -735,19 +742,24 @@ def main(argv=None):
       ② <b>境内商品（黄金）不是 QDII，但同样有分母滞后</b>：净值披露晚 1~3 日，而金价这两天在跳涨。
       <b>但不能用「四只黄金 ETF 静态溢价取中位数相减」来处理</b>——那按构造让中位那只的估算溢价恒≈0，
       真出现板块性溢价（申购受限、短时供需失衡）时，这道门会永远不触发，与「用场内价推净值」是同一类错误。
-      v1.5 起与 QDII 同法：<b>先反推净值日期、再按金价缩放</b>，代理取 <code>usGLD</code>（SPDR 黄金，美元金价；<code>kline spAU9999</code> 返回空），
-      本期因此得到一个点值而不是 3pp 宽的区间。
+      也<b>不做估算</b>：<code>kline spAU9999</code> 返回空，唯一能取到的 <code>usGLD</code> 与上金所不同步
+      （本期 GLD 两日 −0.15%，同期上金所约 +4%），硬套会得到 −0.86% 这种低于「正常 ±0.3%」的值。
+      因此黄金保留静态值并标「静态（未缩放）」，当作<b>上界</b>使用。
       四只静态值几乎相同（本期彼此差 &lt;0.3pp）只作<b>诊断依据</b>——说明「大概率是滞后」，<b>不能当计算方法</b>。
       本期：__PR_GOLD__。<br>
-      <b>方法（v1.5）：</b>始终用估算净值，不再只对误差带内的否决复核。
-      先用 <code>disc</code> 反推<b>净值日期</b>（<code>disc = close(d)/nav − 1</code>，在 ETF 自身 K 线里找最接近
-      <code>nav×(1+disc)</code> 的那一天，容差 0.6%），找到就按
-      <code>估算净值 = NAV × 代理价(当日) / 代理价(净值日)</code> 算<b>点值</b>——本期 518880 的净值日落在 12-01。
-      找不到才退回 lag1~3 区间，且<b>区间跨过 5% 时判「不确定」、按上界（否决）处理</b>：不确定性不能只由「放行」一方承担。门槛 5.0% 不变。<br>
-      <b>代理</b>：QDII 用底层指数（usNDX / usINX）；黄金用 <code>usGLD</code>（美元金价，未扣 USD/CNY 漂移，属残余误差）。<br>
-      <b>境内股票 ETF（上证50 / 红利低波）不做缩放</b>：净值 T+1 披露、只滞后 1 日，且没有低成本的同源指数序列，
-      表中这两行仍按「当日价 ÷ 最近净值」计。<b>这是已知偏差</b>，量级约等于 1 日涨跌（通常 &lt;0.5pp），已列入 §8 局限——
-      不把它写成「估算值」，也不假装精度比实际高。
+      <b>方法（v1.6）：</b><br>
+      ① <b>先量滞后，不猜。</b>把 <code>etf detail --date</code> 逐日拉出来比对 <code>nav</code>：本期 nav 冻结在 <b>12-04</b>
+      （12-07 / 12-08 返回同一个值），即滞后 <b>2 个交易日</b>，QDII 与境内标的一致。<br>
+      ② <b>QDII 仍估区间。</b><code>est_nav = nav × 指数(当日) / 指数(t−lag)</code>，lag ∈ {1,2,3}。
+      接口不给「净值日期」字段，滞后只能推断，所以不给点值。<b>用 disc 反推日期是错的</b>——
+      <code>disc = close(d)/nav − 1</code> 在净值日 d 恒成立，拿 <code>nav×(1+disc)</code> 去 K 线里匹配，
+      等于假设「净值日溢价≈0」；对常年 7~15% 溢价的 QDII 直接失效，只会匹配到碰巧价格相近的日子
+      （上一版据此把 518880 误判成 12-01，滞后 5 日）。<br>
+      ③ <b>区间跨过 5% 判「不确定」、按上界（否决）处理</b>：不确定性不能只由「放行」一方承担。<br>
+      ④ <b>黄金与境内股票不估算。</b>没有可靠代理：<code>kline spAU9999</code> 返回空；
+      <code>usGLD</code> 与上金所不同步（本期 GLD 两日 −0.15%，同期上金所约 +4%）。硬套代理会算出
+      −0.86% 这种低于「正常 ±0.3%」的值，比不估算更糟。这两类保留<b>静态值</b>、标「静态（未缩放）」，
+      并明确它是<b>上界</b>：金价上涨时静态值偏高，只会更严、不会误放行。门槛 5.0% 不变。
       <b>注意不能用场内价去推净值</b>——那样算出来的溢价恒等于 0，复核会必然通过。<br>
       <b>已知不对称（v14.2 及以前）</b>：旧规则只要求复核「误差带内的<b>否决</b>」，对<b>放行</b>不复核——
       同一个带内读数，作为否决会被复核、作为放行不会，这是条文自身的不对称，与当天恰好有几只无关。
@@ -790,12 +802,19 @@ def main(argv=None):
         ② 「取区间下限」改为「<b>区间跨 5% 判不确定、按上界否决</b>」——原写法把不确定性单方面推给放行方，等于把上轮消除的不对称换个形式带回来。<br>
         ③ 「±1~2pp 误差带」作废：本期静态与估算相差 标普 __DSPX__、纳指 __DNDX__。<br>
         ④ 硬门表列名统一为「溢价（估算）」，补静态→估算对照；锁定的标的显示「不计算（锁定）」而不是「—」。<br>
-        ⑤ 规格版本号收敛：<code>v1_spec.json</code> 1.3 → 1.4，页眉 / 规则 0 / 第十节同源。<br>
+        ⑤ 规格版本号：<code>v1_spec.json</code> 1.3 → <b>1.5</b>（方法确有变化，见 ⑨），页眉 / 规则 0 / 第十节同源。<br>
         ⑥ 规则 6 写明作用范围：数据缺失只对<b>代表标的</b>作废，组内备选跳过即可。<br>
         ⑦ 恢复 v14.2 变更记录原文（删除线标注），勘误不改写历史。<br>
         ⑧ <b>治理更正</b>：v14.3 只做 §8 登记、未按违反处理，与 v14.2 的先例不一致 →
         本次<b>记为第二次预注册违反</b>。可减轻事实：本期 QDII 估算值全部更高、黄金两种口径都 &lt;5%，
-        <b>没有任何判定被放宽</b>；但机制上仍可能放宽（上涨市），故不豁免。</td></tr>
+        <b>没有任何判定被放宽</b>；但机制上仍可能放宽（上涨市），故不豁免。<br>
+        ⑨ <b>「用 disc 反推净值日期」作废</b>：<code>disc = close(d)/nav − 1</code> 在净值日恒成立，
+        拿 <code>nav×(1+disc)</code> 匹配 K 线等于假设「净值日溢价≈0」——对常年 7~15% 溢价的 QDII 失效，
+        本期把 518880 误判成 12-01（滞后 5 日），算出 −0.86%。改为<b>比对 <code>--date</code> 的 nav 序列</b>
+        （实测冻结在 12-04、滞后 2 日），QDII 回到 lag1~3 区间；黄金与境内股票因无可靠代理，
+        <b>不估算、保留静态并标「静态（未缩放）」</b>，作为上界。<br>
+        <b>放宽评估（针对反推日期）</b>：该方法曾把黄金从 +3.87% 变成 −0.86%，机制上会放宽 → 与 ⑧ 合并计入
+        <b>同一次预注册违反</b>，不单独豁免。</td></tr>
       <tr><td>v14.3</td><td class="nw">2026-12-08</td><td class="l"><b>溢价口径变更（可能放宽）</b>：溢价不再用 <code>closePrice/nav</code> 的静态值，
         改为<b>始终用估算净值</b>重算（QDII 按底层指数 lag1~3 区间缩放、判定取下限）。门槛 5.0% 数值不变。<br>
         理由：分子（当日价格）与分母（最近一期净值）不同日，静态值方向性有偏；且旧规则只复核「误差带内的否决」、对放行不复核，本身不对称。

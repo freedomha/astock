@@ -123,17 +123,17 @@ def _median(xs):
 
 
 def refine_premiums(prem, rules, klines=None):
-    """v1.5 口径（2026-12-08）：始终用估算净值，并先用 disc 反推净值日期。
+    """v1.6 口径（2026-12-08）：QDII 用 lag1~3 区间估算；其余保持静态并标注。
 
-    步骤：
-      1. 用 disc 反推净值日期 —— disc = close(d)/nav − 1，在 ETF 自身 K 线里找
-         最接近 nav×(1+disc) 的那一天（容差 0.6%）。找到后**不再猜滞后天数**。
-      2. est_nav = nav × 代理价(当日) / 代理价(净值日)。QDII 用底层指数；
-         黄金用 usGLD（spAU9999 的 kline 返回空，拿不到上金所现货）。
-      3. 找不到净值日期才退回 lag1~3 区间；**区间跨过阈值 → 判"不确定"，
-         按上界（否决）处理**，不把不确定性单方面推给"放行"。
+    为什么不用 disc 反推净值日期：disc = close(d)/nav − 1 在净值日 d 上恒成立，
+    拿 nav×(1+disc) 去 K 线里匹配，等于假设溢价≈0，对 QDII（连续 12 个月 7~15% 溢价）
+    直接失效，只会匹配到"碰巧价格相近"的日子——本期就误把 518880 判成 12-01。
+    实测更可靠的做法：直接比对 `etf detail --date` 的 nav 序列。本期 nav 冻结在 12-04，
+    **滞后 2 个交易日**（12-07/12-08 尚未披露），QDII 与境内标的一致。
 
-    方向双向：底层下跌时估算值更高（更严），上涨时更低（可能放宽）。
+    QDII：est_nav = nav × 代理价(当日)/代理价(t−lag)，lag ∈ {1,2,3}；
+          **区间跨过阈值 → 判"不确定"，按上界（否决）处理**。
+    黄金/境内：不估算（无可靠代理），保留静态值并在输出标注。
     """
     if not rules.get("premium_estimator", True):
         return prem
@@ -151,20 +151,17 @@ def refine_premiums(prem, rules, klines=None):
             icache[name] = fetch_kline(name, 60)
         return icache[name]
 
-    def guess_nav_date(pm, bars):
-        nav, disc = pm.get("nav"), pm.get("disc")
-        if not nav or disc is None or not bars:
-            return None
-        implied = nav * (1 + float(disc) / 100.0)
-        best = min(bars[-12:], key=lambda b: abs(float(b["last"]) - implied))
-        err = abs(float(best["last"]) - implied) / implied * 100
-        return best["date"] if err <= 0.6 else None
-
+    static_only = set(rules.get("premium_static_only") or [])
     for c, pm in prem.items():
         if not pm or pm.get("prem") is None:
             continue
+        if c in static_only:
+            pm["method"] = "static/滞后上界"
+            pm["prem_lo"] = pm["prem_hi"] = pm["prem"]
+            continue
         k = sprox.get(c)
         if not k:
+            pm["method"] = "static"
             continue
         ser = iser(k)
         if len(ser) < 2:
@@ -172,13 +169,6 @@ def refine_premiums(prem, rules, klines=None):
         idxmap = {b["date"]: float(b["last"]) for b in ser}
         today = ser[-1]["date"]
         cand = []
-        nd = guess_nav_date(pm, (klines or {}).get(c) or [])
-        if nd:
-            prior = [d for d in idxmap if d <= nd]
-            if prior:
-                d0 = max(prior)
-                est = pm["nav"] * idxmap[today] / idxmap[d0]
-                cand.append((pm["px"] / est - 1, est, d0))
         if not cand:
             for lag in lags:
                 if len(ser) <= lag:
@@ -197,7 +187,7 @@ def refine_premiums(prem, rules, klines=None):
         pm["prem_lo"], pm["prem_hi"] = lo[0] * 100, hi[0] * 100
         pm["prem"], pm["est_nav"], pm["nav_date"] = pick[0] * 100, pick[1], pick[2]
         pm["prem_uncertain"] = straddle
-        pm["method"] = ("navdate" if len(cand) == 1 else "lag%d-%d" % (lags[0], lags[-1]))
+        pm["method"] = "lag%d-%d" % (lags[0], lags[-1])
         if straddle:
             pm["method"] += "/跨%.1f%%按否决" % lim
     return prem
