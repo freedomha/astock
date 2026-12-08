@@ -128,9 +128,9 @@ def refine_premiums(prem, rules):
     两类分母问题分开处理：
       · QDII：用底层指数把 nav 推到当日 —— est_nav = nav × idx(t) / idx(t-lag)。
         lag 取 rules.nav_lag_bars（默认 2，依据 2026-11-23 实测：nav 停在 11/19）。
-      · 境内商品（黄金）：净值披露滞后但**没有可用的现货指数序列**（kline spAU9999 返回空），
-        改用同底层 4 只 ETF 的静态溢价**中位数**作共同滞后因子扣掉（可申购基金不可能长期
-        维持 3%+ 溢价，组内中位即滞后项，不是溢价项）。
+      · 境内商品（黄金）：同样用底层价格缩放，代理取 usGLD（SPDR 黄金，美元计金价；
+        kline spAU9999 返回空，无法直接取上金所现货）。⚠ 不能用「同底层 ETF 静态溢价中位数」
+        扣滞后——那按构造让中位那只的溢价恒≈0，真出现板块性溢价时门会永远不触发。
       · 其余（境内股票 ETF）：净值 T 日发布，静态值即真实值，不改。
 
     方向是双向的：下跌中估算值比静态值**更高**（更严），上涨中更低（可能放宽）。
@@ -141,7 +141,8 @@ def refine_premiums(prem, rules):
     if isinstance(lags, int):
         lags = [lags]
     lags = sorted(int(x) for x in lags)
-    sprox = rules.get("state_proxy") or {}
+    sprox = dict(rules.get("state_proxy") or {})
+    sprox.update(rules.get("premium_proxy") or {})   # 商品腿单独指定代理（usGLD），不覆盖 QDII 的指数表
     icache = {}
 
     def iser(name):
@@ -178,18 +179,6 @@ def refine_premiums(prem, rules):
         pm["nav_date"] = lo[3]
         pm["method"] = f"idx:{k}/lag{lags[0]}-{lags[-1]}"
 
-    for grp in (rules.get("commodity_peers") or {}).values():
-        vals = [(c, prem[c]) for c in grp if (prem.get(c) or {}).get("prem") is not None]
-        if len(vals) < 3:
-            continue
-        med = _median([v["prem_static"] for _, v in vals])
-        if med is None:
-            continue
-        for c, v in vals:
-            if v.get("method") == "static":
-                v["peer_median"] = med
-                v["method"] = "peer-median"
-                v["prem"] = v["prem_static"] - med
     return prem
 
 
@@ -391,8 +380,6 @@ def main():
     prices = {c: float(q_all[c]["price"]) for c in codes}
     names = {c: q_all[c].get("name", c) for c in codes}
     prem_codes = codes + [c for c in rules.get("fallback_nasdaq", []) if c not in codes]
-    for _grp in (rules.get("commodity_peers") or {}).values():
-        prem_codes += [c for c in _grp if c not in prem_codes]
     prem = {c: fetch_premium(c) for c in prem_codes}
     prem = refine_premiums(prem, rules)
     # 估值价格统一用 etf detail 的官方收盘价（与净值同日），取不到才退回实时报价

@@ -107,6 +107,26 @@ def main(argv=None):
         if rg[0] is not None and rg[1] is not None and abs(rg[1] - rg[0]) > 1e-9:
             return "静态 %+.2f%% → 估算 %+.2f~%+.2f%%" % (z(st), z(rg[0]), z(rg[1]))
         return "静态 %+.2f%% → 估算 %+.2f%%" % (z(st), z(cur))
+
+    def _rep(legc):
+        return next((x for x in rows if x.get("leg") == legc), None)
+
+    def pr_leg(legc):
+        r0 = _rep(legc)
+        return ("%s %s" % (r0["code"][2:], pr_line(r0["code"]))) if r0 else "—"
+
+    def pr_gap(legc):
+        """估算区间相对静态值的偏离（pp），给「±1~2pp 是否够」提供实测依据。"""
+        r0 = _rep(legc)
+        if not r0:
+            return "—"
+        st = (S.get("premium_static") or {}).get(r0["code"])
+        rg = (S.get("premium_range") or {}).get(r0["code"]) or [None, None]
+        if st is None or rg[0] is None:
+            return "—"
+        hi = rg[1] if rg[1] is not None else rg[0]
+        lo, hi = sorted([rg[0] - st, hi - st])
+        return "%.1f~%.1fpp" % (lo, hi)
     thr = spec["threshold"]
     floor, band = thr["absolute_floor"], thr["relative_band"]
 
@@ -518,7 +538,7 @@ def main(argv=None):
 <div class="card">
   <h2>四、硬门判定</h2>
   <div class="tw"><table>
-    <thead><tr><th>标的</th><th>静态溢价</th><th>否决原因</th><th>结果</th></tr></thead>
+    <thead><tr><th>标的</th><th>溢价（估算）</th><th>否决原因</th><th>结果</th></tr></thead>
     <tbody>__GATEROWS__</tbody>
   </table></div>
   <p><b>「锁定不买」的定义：</b>上证50 在 <code>plan_state.json</code> 中 <code>locked=true</code>，属于
@@ -526,6 +546,8 @@ def main(argv=None):
     缺口 __LOCKGAP__ 元只是结果，不是原因。任何要解除锁定的动作都必须改配置文件，不能由评分或规则自行放开。</p>
   <p><b>溢价门是唯一「每条腿都要查」的硬门。</b>QDII 场内价 = 净值 + 溢价；场外联接基金几乎全部暂停申购、或限额低到个位数，
     套利链条断开，溢价既可能长期维持，也可能在额度放开后的几天内收敛。__PREMNOTE__</p>
+  <p class="muted"><b>表中「溢价（估算）」全部是估算净值口径</b>（规则 0，v1.4），组内那一行同样是估算值、判定取组内最低。
+     静态→估算对照：标普 __PRLEG_SPX__；纳指 __PRLEG_NDX__；黄金 __PR_GOLD__。两者的差可正可负：底层这几天<b>下跌</b>时估算值更高（更严），<b>上涨</b>时更低（可能放宽）。</p>
   <p class="muted">取值规则：同指数有多只 ETF 时，<b>只取组内（可申购优先）溢价最低者</b>作为该腿的代表（表中带 <code>*</code>）。</p>
   <div class="note warn" style="margin-bottom:0"><b>更正：溢价门现在可以回测了。</b>原报告写「接口不提供历史 NAV 序列」是错的——
     <code>etf detail &lt;code&gt; --date &lt;日期&gt;</code> 能返回当日 <code>closePrice</code> 与 <code>nav</code>。
@@ -701,15 +723,18 @@ def main(argv=None):
       但<b>没有逐日序列、也补不出「当日是否可申购」</b>。<code>closePrice</code> 是当日价，<code>nav</code> 却是「最近一期已公布净值」，
       两者<b>不同日</b>，所以 <code>closePrice/nav − 1</code> 是方向性有偏的读数：下跌中低估、上涨中高估。
       <b>两类标的的偏误来源不同，不能套用同一套误差带：</b><br>
-      ① <b>QDII</b>：净值滞后 1~3 个交易日（美股时差），静态值偏离真实溢价 ±1~2pp——这是 v14.2 写的那条。本期 __PR_SPX__（标普）；__PR_NDX__（纳指）。<br>
-      ② <b>境内商品（黄金）不属于这一类</b>：它是境内 T+0 估值的商品 ETF，正常折溢价只有 ±0.3%，没有「美股隔夜」这回事。
-      静态值若出现 +3% 以上，<b>先怀疑取数（净值日期/字段），不要当成溢价机会</b>：2026-12-08 实测 518880
-      __PGOLD_STATIC__，而四只黄金 ETF（518880 / 159934 / 518800 / 159937）静态值几乎相同（彼此差 &lt;0.3pp）——
-      四只不可能同时贵同样的幅度，说明是净值滞后而非溢价。本期修正后 __PR_GOLD__。<br>
+      ① <b>QDII</b>：净值滞后 1~3 个交易日（美股时差）。<b>v14.2 写的「±1~2pp」被本期实测否掉了</b>——
+      静态值与估算值相差 <b>标普 __DSPX__、纳指 __DNDX__</b>（正数＝估算更高）。本期对照：__PRLEG_SPX__；__PRLEG_NDX__。<br>
+      ② <b>境内商品（黄金）不是 QDII，但同样有分母滞后</b>：净值披露晚 1~3 日，而金价这两天在跳涨。
+      <b>但不能用「四只黄金 ETF 静态溢价取中位数相减」来处理</b>——那按构造让中位那只的估算溢价恒≈0，
+      真出现板块性溢价（申购受限、短时供需失衡）时，这道门会永远不触发，与「用场内价推净值」是同一类错误。
+      v1.4 改为与 QDII 同法：<b>用金价缩放</b>，代理取 <code>usGLD</code>（SPDR 黄金，美元金价；<code>kline spAU9999</code> 返回空）。
+      四只静态值几乎相同（本期彼此差 &lt;0.3pp）只作<b>诊断依据</b>——说明「大概率是滞后」，<b>不能当计算方法</b>。
+      本期：__PR_GOLD__。<br>
       <b>方法（v1.4）：</b>始终用估算净值，不再只对误差带内的否决复核。QDII 按
       <code>估算净值 = NAV(t₀) × 指数最新 / 指数(t₀)</code> 重算——滞后天数无法精确判定（用 <code>disc</code> 反推，
       三只落点互相矛盾），故算 lag1~3 的<b>区间并取区间下限</b>做判定，避免用无法核实的点值夸大否决；
-      境内商品用同底层 4 只的静态溢价<b>中位数</b>作滞后因子扣掉。门槛 5.0% 不变。
+      黄金同法，金价代理取 <code>usGLD</code>。门槛 5.0% 不变。
       <b>注意不能用场内价去推净值</b>——那样算出来的溢价恒等于 0，复核会必然通过。<br>
       <b>已知不对称（v14.2 及以前）</b>：旧规则只要求复核「误差带内的<b>否决</b>」，对<b>放行</b>不复核——
       同一个带内读数，作为否决会被复核、作为放行不会，这是条文自身的不对称，与当天恰好有几只无关。
@@ -746,9 +771,12 @@ def main(argv=None):
     <thead><tr><th>版本</th><th>日期</th><th>变更</th></tr></thead>
     <tbody>
       <tr><td>v14.3</td><td class="nw">2026-12-08</td><td class="l"><b>溢价口径变更（可能放宽，已登记）</b>：溢价不再用 <code>closePrice/nav</code> 的静态值，
-        改为<b>始终用估算净值</b>重算——QDII 按底层指数 lag1~3 区间缩放、判定取下限；境内商品按同底层 4 只静态溢价中位扣掉滞后。门槛 5.0% 数值不变。<br>
+        改为<b>始终用估算净值</b>重算——QDII 按底层指数 lag1~3 区间缩放、判定取下限；黄金用 usGLD 金价代理同法处理（不再用「同底层中位相减」，那会让门失效）。门槛 5.0% 数值不变。<br>
         理由：分子（当日价格）与分母（最近一期净值）不同日，静态值方向性有偏；且旧规则只复核「误差带内的否决」、对放行不复核，本身不对称。
-        <b>治理</b>：误差是双向的，可能让以前被挡的标的通过（放宽），按 §6b 记为口径变更、走 §8 登记，<b>不按澄清处理</b>。<br>
+        <b>治理</b>：误差是双向的，可能让以前被挡的标的通过（放宽），按 §6b 属放宽判据。
+        按 v14.2 的先例，<b>记为第二次预注册违反</b>（未走 §6 的 8 个决策点），只做 §8 登记不足以覆盖——两处都写，以保持与 v14.2 同一处理标准。
+        <b>可减轻的事实</b>：本期实际效果是<b>更严</b>——QDII 估算值全部高于静态值（标普、纳指两条腿），
+        黄金无论静态还是估算都 &lt;5%，<b>没有任何判定被放宽</b>；但机制上仍可能放宽，故不当作豁免。<br>
         <b>同批勘误</b>：① 黄金不属 QDII 误差带，单列并给出横截面判据；②「RC50 拉低 1.7~2.3pp」改为按标的实测 −__DLO__~−__DHI__pp；
         ③ ρ₇/ρ₈ 显著性按 Bartlett 重算为 −1.8σ/−2.0σ（原「3σ」高估），2025Q3 归因降为假说；
         ④「两个失效条件会同时触发」改为「在本条路径上重合」；⑤ 收敛损失参照区间 0.5~2.5 → 0.3~2.5pp；⑥ 缺口合计补注正缺口 __GAPPOS__。</td></tr>
@@ -767,7 +795,7 @@ def main(argv=None):
         <div style="margin:6px 0 0 12px">
           A. 已成交笔数累计的实际溢价损失 &gt; <b>组合的 0.5%</b>；或<br>
           B. 成交后 20 日的平均溢价收敛损失 &gt; <b>2.0pp</b>，且<b>需 N ≥ 3 笔</b>才判定（少于此数只记录、不触发）。
-          <span class="muted">参照：买在 5% 门槛、溢价回到历史中位 2.5~4.7%，收敛损失就是 5.0−4.7=<b>0.3pp</b> 到 5.0−2.5=<b>2.5pp</b>（即 <b>0.3~2.5pp</b>），所以 2.0pp 是<b>有意设得偏紧</b>的早期警报；
+          <span class="muted">参照：买在 5% 门槛、溢价回到历史中位 2.5~4.7%，收敛损失通常就是 <s>0.5~2.5pp</s>（v14.3 勘误⑤：应为 0.3~2.5pp），所以 2.0pp 是<b>有意设得偏紧</b>的早期警报；
           更精确的写法（按买入溢价校准）是「收敛损失 &gt; 买入溢价 − 历史中位 + 1pp」——注意它<b>比 2.0pp 更宽松</b>，不是更严：
           买在 5.0%、中位取 3.6% 时触发线是 2.4pp。好处是随买点自动调整，留待 2027Q3 按实际成交重算。</span>
         </div></td></tr>
@@ -946,6 +974,8 @@ echarts.init(document.getElementById('c3')).setOption(ax({
         "__GAPSUM__": "{:,.0f}".format(sum(r["gap"] for r in rows)),
         "__GAPPOS__": "{:,.0f}".format(sum(r["gap"] for r in rows if r["gap"] > 0)),
         "__DLO__": "%.1f" % _dlo, "__DHI__": "%.1f" % _dhi,
+        "__PRLEG_SPX__": pr_leg("sh513500"), "__PRLEG_NDX__": pr_leg("sz159941"),
+        "__DSPX__": pr_gap("sh513500"), "__DNDX__": pr_gap("sz159941"),
         "__PGOLD_STATIC__": ("静态 %+.2f%%" % ((S.get("premium_static") or {}).get("sh518880") or 0)),
         "__PR_SPX__": pr_line("sh513500"), "__PR_NDX__": pr_line("sz159941"),
         "__PR_GOLD__": pr_line("sh518880"),
