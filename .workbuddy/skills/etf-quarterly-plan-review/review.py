@@ -122,33 +122,43 @@ def _median(xs):
     return ys[m] if len(ys) % 2 else (ys[m - 1] + ys[m]) / 2.0
 
 
-def refine_premiums(prem, rules):
-    """v1.4 口径（2026-12-08）：**始终**用估算净值重算溢价，门槛数值不变。
+def refine_premiums(prem, rules, klines=None):
+    """v1.5 口径（2026-12-08）：始终用估算净值，并先用 disc 反推净值日期。
 
-    两类分母问题分开处理：
-      · QDII：用底层指数把 nav 推到当日 —— est_nav = nav × idx(t) / idx(t-lag)。
-        lag 取 rules.nav_lag_bars（默认 2，依据 2026-11-23 实测：nav 停在 11/19）。
-      · 境内商品（黄金）：同样用底层价格缩放，代理取 usGLD（SPDR 黄金，美元计金价；
-        kline spAU9999 返回空，无法直接取上金所现货）。⚠ 不能用「同底层 ETF 静态溢价中位数」
-        扣滞后——那按构造让中位那只的溢价恒≈0，真出现板块性溢价时门会永远不触发。
-      · 其余（境内股票 ETF）：净值 T 日发布，静态值即真实值，不改。
+    步骤：
+      1. 用 disc 反推净值日期 —— disc = close(d)/nav − 1，在 ETF 自身 K 线里找
+         最接近 nav×(1+disc) 的那一天（容差 0.6%）。找到后**不再猜滞后天数**。
+      2. est_nav = nav × 代理价(当日) / 代理价(净值日)。QDII 用底层指数；
+         黄金用 usGLD（spAU9999 的 kline 返回空，拿不到上金所现货）。
+      3. 找不到净值日期才退回 lag1~3 区间；**区间跨过阈值 → 判"不确定"，
+         按上界（否决）处理**，不把不确定性单方面推给"放行"。
 
-    方向是双向的：下跌中估算值比静态值**更高**（更严），上涨中更低（可能放宽）。
+    方向双向：底层下跌时估算值更高（更严），上涨时更低（可能放宽）。
     """
     if not rules.get("premium_estimator", True):
         return prem
+    lim = float(rules.get("max_premium_pct", 5.0))
     lags = rules.get("nav_lag_bars") or [1, 2, 3]
     if isinstance(lags, int):
         lags = [lags]
     lags = sorted(int(x) for x in lags)
     sprox = dict(rules.get("state_proxy") or {})
-    sprox.update(rules.get("premium_proxy") or {})   # 商品腿单独指定代理（usGLD），不覆盖 QDII 的指数表
+    sprox.update(rules.get("premium_proxy") or {})
     icache = {}
 
     def iser(name):
         if name not in icache:
             icache[name] = fetch_kline(name, 60)
         return icache[name]
+
+    def guess_nav_date(pm, bars):
+        nav, disc = pm.get("nav"), pm.get("disc")
+        if not nav or disc is None or not bars:
+            return None
+        implied = nav * (1 + float(disc) / 100.0)
+        best = min(bars[-12:], key=lambda b: abs(float(b["last"]) - implied))
+        err = abs(float(best["last"]) - implied) / implied * 100
+        return best["date"] if err <= 0.6 else None
 
     for c, pm in prem.items():
         if not pm or pm.get("prem") is None:
@@ -157,30 +167,40 @@ def refine_premiums(prem, rules):
         if not k:
             continue
         ser = iser(k)
+        if len(ser) < 2:
+            continue
+        idxmap = {b["date"]: float(b["last"]) for b in ser}
+        today = ser[-1]["date"]
         cand = []
-        for lag in lags:
-            if len(ser) <= lag + 1:
-                continue
-            try:
-                p_t, p_l = float(ser[-1]["last"]), float(ser[-1 - lag]["last"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if p_l <= 0:
-                continue
-            est = pm["nav"] * p_t / p_l
-            cand.append((pm["px"] / est - 1, lag, est, ser[-1 - lag]["date"]))
+        nd = guess_nav_date(pm, (klines or {}).get(c) or [])
+        if nd:
+            prior = [d for d in idxmap if d <= nd]
+            if prior:
+                d0 = max(prior)
+                est = pm["nav"] * idxmap[today] / idxmap[d0]
+                cand.append((pm["px"] / est - 1, est, d0))
+        if not cand:
+            for lag in lags:
+                if len(ser) <= lag:
+                    continue
+                p_l = float(ser[-1 - lag]["last"])
+                if p_l <= 0:
+                    continue
+                est = pm["nav"] * float(ser[-1]["last"]) / p_l
+                cand.append((pm["px"] / est - 1, est, ser[-1 - lag]["date"]))
         if not cand:
             continue
         cand.sort(key=lambda x: x[0])
         lo, hi = cand[0], cand[-1]
+        straddle = (lo[0] * 100 <= lim < hi[0] * 100)
+        pick = hi if straddle else lo
         pm["prem_lo"], pm["prem_hi"] = lo[0] * 100, hi[0] * 100
-        pm["prem"] = lo[0] * 100          # 判定取区间下限：不因估算误差夸大否决
-        pm["est_nav"] = lo[2]
-        pm["nav_date"] = lo[3]
-        pm["method"] = f"idx:{k}/lag{lags[0]}-{lags[-1]}"
-
+        pm["prem"], pm["est_nav"], pm["nav_date"] = pick[0] * 100, pick[1], pick[2]
+        pm["prem_uncertain"] = straddle
+        pm["method"] = ("navdate" if len(cand) == 1 else "lag%d-%d" % (lags[0], lags[-1]))
+        if straddle:
+            pm["method"] += "/跨%.1f%%按否决" % lim
     return prem
-
 
 def trend_state(code, klines, intraday):
     """调用 etf-operation-plan/trend_analysis.py，返回 (T码, 标签, 关键指标) """
@@ -381,7 +401,13 @@ def main():
     names = {c: q_all[c].get("name", c) for c in codes}
     prem_codes = codes + [c for c in rules.get("fallback_nasdaq", []) if c not in codes]
     prem = {c: fetch_premium(c) for c in prem_codes}
-    prem = refine_premiums(prem, rules)
+    # K 线先取，溢价估算要用它反推净值日期
+    klines = {c: fetch_kline(c, max(rules["cov_window_bars"], 250) + 10) for c in codes}
+    empty = [c for c in codes if len(klines[c]) < 60]
+    if empty:
+        print(f"❌ K 线不足：{empty}")
+        return 1
+    prem = refine_premiums(prem, rules, klines)
     # 估值价格统一用 etf detail 的官方收盘价（与净值同日），取不到才退回实时报价
     for c in codes:
         px = (prem.get(c) or {}).get("px")
@@ -406,12 +432,6 @@ def main():
         return min(pool, key=prem_of), grp
 
     reps = {h["code"]: pick_rep(h) for h in holdings}
-
-    klines = {c: fetch_kline(c, max(rules["cov_window_bars"], 250) + 10) for c in codes}
-    empty = [c for c in codes if len(klines[c]) < 60]
-    if empty:
-        print(f"❌ K 线不足：{empty}")
-        return 1
 
     # ── 协方差（双窗口）
     pmap = rules.get("qdii_proxy") or {}
@@ -730,10 +750,15 @@ def main():
             pm = r["prem"]
             tag = "｜不可申购·套利进不来，溢价难收敛" if pm.get("purchase") == "不可申购" else ""
             _st = pm.get("prem_static")
-            if pm.get("method", "static") != "static" and _st is not None:
-                lo, hi = pm.get("prem_lo", pm["prem"]), pm.get("prem_hi", pm["prem"])
+            lo, hi = pm.get("prem_lo", pm["prem"]), pm.get("prem_hi", pm["prem"])
+            if pm.get("prem_uncertain"):
                 extra = (f"｜静态 {_st:+.2f}% → 估算 {lo:+.2f}~{hi:+.2f}%"
-                         f"（{pm.get('method')}，判定取下限）")
+                         f"（{pm.get('method')}：区间跨阈值，按上界判否决）")
+            elif _st is not None and abs(hi - lo) > 1e-9:
+                extra = (f"｜静态 {_st:+.2f}% → 估算 {lo:+.2f}~{hi:+.2f}%"
+                         f"（{pm.get('method')}，取下限）")
+            elif _st is not None:
+                extra = f"｜静态 {_st:+.2f}% → 估算 {lo:+.2f}%（{pm.get('method')}）"
             else:
                 extra = ""
             print(f"  {r['name']}：{pm['prem']:+.2f}%{extra}（收盘 {pm['px']}）{tag}")
@@ -843,6 +868,8 @@ def main():
                 premium_range={c: [((prem[c] or {}).get("prem_lo")), ((prem[c] or {}).get("prem_hi"))]
                                for c in codes},
                 premium_method={c: ((prem[c] or {}).get("method")) for c in codes},
+                premium_uncertain={c: bool((prem[c] or {}).get("prem_uncertain")) for c in codes},
+                premium_navdate={c: ((prem[c] or {}).get("nav_date")) for c in codes},
                 action=action, triggers=[t[0] for t in trig], executed=done,
                 changes=changes,
                 resume={r_["id"]: r_["met"] for r_ in resume_rows},

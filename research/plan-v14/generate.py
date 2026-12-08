@@ -5,7 +5,7 @@
 数据来源只有一个：`review.py --json` 的快照。报告与 skill 同源，避免两套口径。
 证据数字来自两份研究报告的 JSON（T-State Validation / Gate Redesign）。
 
-输出：reports/etf/allocation/<快照日期>-季定投计划-v14.3.html
+输出：reports/etf/allocation/<快照日期>-季定投计划-v14.4.html
 
 两种入口：
   generate.py                       # 现场跑一次 review.py --json 再生成
@@ -24,7 +24,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SKILL = os.path.join(ROOT, ".workbuddy/skills/etf-quarterly-plan-review")
-OUT_TMPL = os.path.join(ROOT, "reports/etf/allocation/%s-季定投计划-v14.3.html")
+OUT_TMPL = os.path.join(ROOT, "reports/etf/allocation/%s-季定投计划-v14.4.html")
 OUT = None  # 由 main() 按快照日期赋值，避免覆盖历史决策存档
 ECHARTS = os.path.join(ROOT, "research/assets/echarts.min.js")
 
@@ -175,13 +175,18 @@ def main(argv=None):
         for r in rows:
             pm = S["premium"].get(r["code"])
             over = pm is not None and pm > PREM_CAP
-            prem = "%s%%%s" % (n(pm, 2, True), " !" if over else "")
+            if "锁定不买" in (r.get("blocked") or []):
+                prem = "不计算（锁定）"
+            elif pm is None:
+                prem = "数据缺失"
+            else:
+                prem = "%s%%%s" % (n(pm, 2, True), " !" if over else "")
             gate = "—" if not r["blocked"] else "、".join(r["blocked"])
             g = r.get("group") or []
             grp = ""
             if len(g) > 1:
                 grp = ("<br><span class='muted' style='font-size:11px'>组内 "
-                       + " ".join("%s%s" % (x["code"][2:], ("%+.1f%%" % x["prem"]) if x["prem"] is not None else "—")
+                       + " ".join("%s%s" % (x["code"][2:], ("%+.1f%%" % x["prem"]) if x["prem"] is not None else "缺数据")
                                    + ("*" if x["code"] == r["code"] else "") for x in g)
                        + "</span>")
             out.append("<tr><td>%s%s</td><td>%s</td><td class='l'>%s</td><td>%s</td></tr>"
@@ -408,7 +413,7 @@ def main(argv=None):
     HTML = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>季度定投计划 v14.3 · 硬门 + 连续评分</title>
+<title>季度定投计划 v14.4 · 硬门 + 连续评分</title>
 <script>__ECHARTS__</script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -456,7 +461,7 @@ def main(argv=None):
   .flow .t{background:#eafaf1;border-color:#cdeada}
 </style></head><body><div class="wrap">
 
-<h1>季度定投计划 <span class="tag">v14.3</span> <span style="color:#95a5a6;font-weight:400">/</span> 硬门 + 连续评分</h1>
+<h1>季度定投计划 <span class="tag">v14.4</span> <span style="color:#95a5a6;font-weight:400">/</span> 硬门 + 连续评分</h1>
 <div class="sub">每季新增 3,000 元 · 快照 __DATE__ __TIME__ · K 线 __BAR__ __BARNOTE__ · 规格 v__SPECV__（预注册，变更分级见 §十一） · 距季末 __DTOQ__ 个交易日 · 全部数字由 review.py 同源产出 · 非投资建议</div>
 
 <div class="card hero">
@@ -622,7 +627,9 @@ def main(argv=None):
         两个条件的 <b>max 一律指「硬门通过者中的最高分」</b>，不是全池最高分（今天两者差 __GAPMAX__ 分）。<b>评分层里只有 Floor 能产生「不买」；硬门可独立否决；Band 只收窄候选集</b></td><td>C 待验证（行为已验证）</td></tr>
       <tr><td>4</td><td class="l"><b>风格组</b>：60% 上限约束组内标的——<b>红利低波</b>与<b>上证50</b>都算。上证50 当前 <code>locked=true</code>（规则 L），锁定优先于本规则；若将来解锁，它同样受 60% 限制，不能因为「核心指数」豁免</td><td>B</td></tr>
       <tr><td>5</td><td class="l"><b>双窗口</b>：2 年与 1 年均低于 60% 才放行<b>组内标的（红利低波 ＋ 上证50）</b></td><td>B</td></tr>
-      <tr><td>6</td><td class="l"><b>数据质量</b>：报价缺失 / K 线不足 60 根 / 接口异常 → <b>本次评估作废</b>（不静默降级、不部分计算）。脚本遇到这类情况直接退出码 1</td><td>B</td></tr>
+      <tr><td>6</td><td class="l"><b>数据质量</b>：报价缺失 / K 线不足 60 根 / 接口异常 → <b>本次评估作废</b>（不静默降级、不部分计算）。脚本遇到这类情况直接退出码 1。<br>
+        <span class="muted"><b>作用范围（v14.4 写明）</b>：只对<b>代表标的</b>（真正参与判定与下单的那只）作废；<b>组内备选</b>取不到溢价时只跳过该只、不影响本次评估——</span>
+        否则一只备选接口抖动就会让整季评估作废，与「不静默降级」的本意相反。</td><td>B</td></tr>
       <tr><td>L</td><td class="l"><b>锁定（菜单政策，非风险门）</b>：<code>plan_state.holdings[].locked</code> 为真的标的不参与排序、不占候选名额、不可由评分放开。当前只有上证50</td><td>B</td></tr>
       <tr><td>D</td><td class="l"><b>回撤</b>：回撤幅度 <b>≥15%（Drawdown ≤ −15%）</b> → 暂停全部买入；收窄至 <b>&gt; −10%</b> 且复核通过后恢复。
         回撤取「总资产」与「持仓市值」两口径中<b>更深</b>的一个（见第六节）</td><td>B</td></tr>
@@ -641,7 +648,7 @@ def main(argv=None):
 <div class="card">
   <h2>九、与 v13 的差异</h2>
   <div class="tw"><table>
-    <thead><tr><th>项目</th><th>v13（状态门）</th><th>v14.3（V1）</th></tr></thead>
+    <thead><tr><th>项目</th><th>v13（状态门）</th><th>v14.4（V1）</th></tr></thead>
     <tbody>
       <tr><td>买不买由什么决定</td><td class="l">T 码 ∈ {T3b,T4}（分散腿放宽到 T1+）</td><td class="l">Eligibility Floor __FLOOR__ ＋ Candidate Band max − __BAND__</td></tr>
       <tr><td>T 码的角色</td><td class="l">硬门（有否决权）</td><td class="l">描述性特征（只展示）</td></tr>
@@ -728,18 +735,25 @@ def main(argv=None):
       ② <b>境内商品（黄金）不是 QDII，但同样有分母滞后</b>：净值披露晚 1~3 日，而金价这两天在跳涨。
       <b>但不能用「四只黄金 ETF 静态溢价取中位数相减」来处理</b>——那按构造让中位那只的估算溢价恒≈0，
       真出现板块性溢价（申购受限、短时供需失衡）时，这道门会永远不触发，与「用场内价推净值」是同一类错误。
-      v1.4 改为与 QDII 同法：<b>用金价缩放</b>，代理取 <code>usGLD</code>（SPDR 黄金，美元金价；<code>kline spAU9999</code> 返回空）。
+      v1.5 起与 QDII 同法：<b>先反推净值日期、再按金价缩放</b>，代理取 <code>usGLD</code>（SPDR 黄金，美元金价；<code>kline spAU9999</code> 返回空），
+      本期因此得到一个点值而不是 3pp 宽的区间。
       四只静态值几乎相同（本期彼此差 &lt;0.3pp）只作<b>诊断依据</b>——说明「大概率是滞后」，<b>不能当计算方法</b>。
       本期：__PR_GOLD__。<br>
-      <b>方法（v1.4）：</b>始终用估算净值，不再只对误差带内的否决复核。QDII 按
-      <code>估算净值 = NAV(t₀) × 指数最新 / 指数(t₀)</code> 重算——滞后天数无法精确判定（用 <code>disc</code> 反推，
-      三只落点互相矛盾），故算 lag1~3 的<b>区间并取区间下限</b>做判定，避免用无法核实的点值夸大否决；
-      黄金同法，金价代理取 <code>usGLD</code>。门槛 5.0% 不变。
+      <b>方法（v1.5）：</b>始终用估算净值，不再只对误差带内的否决复核。
+      先用 <code>disc</code> 反推<b>净值日期</b>（<code>disc = close(d)/nav − 1</code>，在 ETF 自身 K 线里找最接近
+      <code>nav×(1+disc)</code> 的那一天，容差 0.6%），找到就按
+      <code>估算净值 = NAV × 代理价(当日) / 代理价(净值日)</code> 算<b>点值</b>——本期 518880 的净值日落在 12-01。
+      找不到才退回 lag1~3 区间，且<b>区间跨过 5% 时判「不确定」、按上界（否决）处理</b>：不确定性不能只由「放行」一方承担。门槛 5.0% 不变。<br>
+      <b>代理</b>：QDII 用底层指数（usNDX / usINX）；黄金用 <code>usGLD</code>（美元金价，未扣 USD/CNY 漂移，属残余误差）。<br>
+      <b>境内股票 ETF（上证50 / 红利低波）不做缩放</b>：净值 T+1 披露、只滞后 1 日，且没有低成本的同源指数序列，
+      表中这两行仍按「当日价 ÷ 最近净值」计。<b>这是已知偏差</b>，量级约等于 1 日涨跌（通常 &lt;0.5pp），已列入 §8 局限——
+      不把它写成「估算值」，也不假装精度比实际高。
       <b>注意不能用场内价去推净值</b>——那样算出来的溢价恒等于 0，复核会必然通过。<br>
       <b>已知不对称（v14.2 及以前）</b>：旧规则只要求复核「误差带内的<b>否决</b>」，对<b>放行</b>不复核——
       同一个带内读数，作为否决会被复核、作为放行不会，这是条文自身的不对称，与当天恰好有几只无关。
       v1.4 用「始终估算」消除这个不对称。<b>但它不是纯澄清</b>：误差是双向的，下跌市估算值更高（更严），
-      上涨市更低（可能放宽），按 §6b 属口径变更，已在 V1-SPEC §8 登记，不作为澄清处理。</li>
+      上涨市更低（可能放宽），按 §6b 属<b>放宽判据</b>，<b>记为第二次预注册违反</b>（见 V1-SPEC §8.1 与变更记录 v14.4），
+      不作为澄清处理。</li>
     <li><b>QDII 用场内价算协方差</b>（已用指数代理做 lag1 修正），仍含跟踪误差与汇率缺口。</li>
     <li><b>投出率不可预期。</b>第七节的「5 季 4 次」是分数关的上限，未扣硬门。__TODAYWHY__</li>
     <li><b>失效条件 ①（Floor 过严）</b>：连续 4 个季度「有候选但分数都不足 Eligibility Floor」→ 按 V1-SPEC 第 6 节走变更，不当场下调。</li>
@@ -770,16 +784,26 @@ def main(argv=None):
   <table>
     <thead><tr><th>版本</th><th>日期</th><th>变更</th></tr></thead>
     <tbody>
-      <tr><td>v14.3</td><td class="nw">2026-12-08</td><td class="l"><b>溢价口径变更（可能放宽，已登记）</b>：溢价不再用 <code>closePrice/nav</code> 的静态值，
-        改为<b>始终用估算净值</b>重算——QDII 按底层指数 lag1~3 区间缩放、判定取下限；黄金用 usGLD 金价代理同法处理（不再用「同底层中位相减」，那会让门失效）。门槛 5.0% 数值不变。<br>
+      <tr><td>v14.4</td><td class="nw">2026-12-08</td><td class="l"><b>黄金代理、判定方向与治理更正</b><br>
+        ① 黄金弃用「同底层 4 只静态溢价中位数扣滞后」——按构造让中位那只溢价恒≈0，板块性溢价时门永不触发；
+        改用金价代理 <code>usGLD</code> 缩放，并先用 <code>disc</code> 反推<b>净值日期</b>（本期 518880 = 12-01），区间收敛为点值。<br>
+        ② 「取区间下限」改为「<b>区间跨 5% 判不确定、按上界否决</b>」——原写法把不确定性单方面推给放行方，等于把上轮消除的不对称换个形式带回来。<br>
+        ③ 「±1~2pp 误差带」作废：本期静态与估算相差 标普 __DSPX__、纳指 __DNDX__。<br>
+        ④ 硬门表列名统一为「溢价（估算）」，补静态→估算对照；锁定的标的显示「不计算（锁定）」而不是「—」。<br>
+        ⑤ 规格版本号收敛：<code>v1_spec.json</code> 1.3 → 1.4，页眉 / 规则 0 / 第十节同源。<br>
+        ⑥ 规则 6 写明作用范围：数据缺失只对<b>代表标的</b>作废，组内备选跳过即可。<br>
+        ⑦ 恢复 v14.2 变更记录原文（删除线标注），勘误不改写历史。<br>
+        ⑧ <b>治理更正</b>：v14.3 只做 §8 登记、未按违反处理，与 v14.2 的先例不一致 →
+        本次<b>记为第二次预注册违反</b>。可减轻事实：本期 QDII 估算值全部更高、黄金两种口径都 &lt;5%，
+        <b>没有任何判定被放宽</b>；但机制上仍可能放宽（上涨市），故不豁免。</td></tr>
+      <tr><td>v14.3</td><td class="nw">2026-12-08</td><td class="l"><b>溢价口径变更（可能放宽）</b>：溢价不再用 <code>closePrice/nav</code> 的静态值，
+        改为<b>始终用估算净值</b>重算（QDII 按底层指数 lag1~3 区间缩放、判定取下限）。门槛 5.0% 数值不变。<br>
         理由：分子（当日价格）与分母（最近一期净值）不同日，静态值方向性有偏；且旧规则只复核「误差带内的否决」、对放行不复核，本身不对称。
-        <b>治理</b>：误差是双向的，可能让以前被挡的标的通过（放宽），按 §6b 属放宽判据。
-        按 v14.2 的先例，<b>记为第二次预注册违反</b>（未走 §6 的 8 个决策点），只做 §8 登记不足以覆盖——两处都写，以保持与 v14.2 同一处理标准。
-        <b>可减轻的事实</b>：本期实际效果是<b>更严</b>——QDII 估算值全部高于静态值（标普、纳指两条腿），
-        黄金无论静态还是估算都 &lt;5%，<b>没有任何判定被放宽</b>；但机制上仍可能放宽，故不当作豁免。<br>
-        <b>同批勘误</b>：① 黄金不属 QDII 误差带，单列并给出横截面判据；②「RC50 拉低 1.7~2.3pp」改为按标的实测 −__DLO__~−__DHI__pp；
+        登记于 V1-SPEC §8.1。<span class="muted">（当时未按「预注册违反」处理，与 v14.2 先例不一致——已在 v14.4 更正，不改写本行。）</span><br>
+        <b>同批勘误</b>：① 黄金不属 QDII 误差带，单列；②「RC50 拉低 1.7~2.3pp」改为按标的实测 −__DLO__~−__DHI__pp；
         ③ ρ₇/ρ₈ 显著性按 Bartlett 重算为 −1.8σ/−2.0σ（原「3σ」高估），2025Q3 归因降为假说；
-        ④「两个失效条件会同时触发」改为「在本条路径上重合」；⑤ 收敛损失参照区间 0.5~2.5 → 0.3~2.5pp；⑥ 缺口合计补注正缺口 __GAPPOS__。</td></tr>
+        ④「两个失效条件会同时触发」改为「在本条路径上重合」；⑤ 收敛损失参照区间 0.5~2.5 → 0.3~2.5pp；
+        ⑥ 缺口合计补注正缺口 __GAPPOS__。</td></tr>
       <tr><td>v14.2</td><td class="nw">2026-10-22</td><td class="l"><b>溢价门定标</b>（放宽，一次性）：1.5% → 5.0%；同指数改为「组内（可申购优先）最低溢价」。
         依据：26 个月实测（<code>research/premium/</code>）显示 ≤1.5% 的月份占 27%，但 2025-10 后连续 12 个月无一月低于 2.2%；
         场外联接基金全部暂停申购或限额个位数（广发 9-21 起暂停、华安 10-21 起暂停、易方达限 10 元），套利通道断开，换通道不可行。
